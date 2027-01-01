@@ -37,7 +37,6 @@ public class Main {
 		Calendar cal = Calendar.getInstance();
 		cal.setTimeZone(TimeZone.getTimeZone("GMT"));
 		long mdat_size=0;
-		long mdat_largesize=0;
 		long v,f;
 		int sample_index = -1;
 		int stsc_index = 0;
@@ -51,10 +50,31 @@ public class Main {
 		int stss_index = 0;
 		int audio_sample_count = 0;
 		int keyframe_index = 0;
-		while (fis.read(size_byte) != -1) {
-			fis.read(type_byte);
+		long fileSize = fis.getChannel().size();
+		long previous = -1;
+		while (true) {
+			long start = fis.getChannel().position();
+			if (start <= previous) {
+				throw new IOException("No progress at " + start);
+			}
+			previous = start;
+			int count = fis.readNBytes(size_byte, 0, 4);
+			if (count == 0) break;
+			if (count != 4 || fis.readNBytes(type_byte, 0, 4) != 4) {
+				throw new EOFException("Truncated box header at " + start);
+			}
 			size = Util.ByteArrayToLong(size_byte);
 			type = new String(type_byte, StandardCharsets.US_ASCII);
+			if (size == 0) size = fileSize - start;
+			if (size == 1 && (type.equals("free") || type.equals("skip") || type.equals("mdat"))) {
+				long largeSize = new DataInputStream(fis).readLong();
+				if (largeSize < 16 || largeSize > fileSize - start) {
+					throw new IOException("Invalid extended box size at " + start);
+				}
+				size = largeSize;
+			} else if (size < 8 || size > fileSize - start) {
+				throw new IOException("Invalid or unsupported box size at " + start);
+			}
 			if (type.equals("ftyp")) {
 				FileTypeBox ftyp = new FileTypeBox("ftyp");
 				ftyp.struct_depth=0;
@@ -230,7 +250,7 @@ public class Main {
 				FreeSpaceBox free = new FreeSpaceBox("free");
 				free.SetStructDepth(box_count, full_box_count, boxes, full_boxes, stream_position);
 				free.size = size;
-				fis.skip(free.size - 8);
+				fis.getChannel().position(start + size);
 				System.out.println(free);
 				boxes.add(free);
 				box_count++;
@@ -241,7 +261,7 @@ public class Main {
 				FreeSpaceBox skip = new FreeSpaceBox("skip");
 				skip.SetStructDepth(box_count, full_box_count, boxes, full_boxes, stream_position);
 				skip.size = size;
-				fis.skip(skip.size - 8);
+				fis.getChannel().position(start + size);
 				System.out.println(skip.toString());
 				boxes.add(skip);
 				box_count++;
@@ -686,12 +706,7 @@ public class Main {
 			} else if (type.equals("mdat")&&(fragment_flag==0)&&(mdat_position_flag==1)) { //일반 mp4에 mdat이 moov 뒤에 오는 경우
 				MediaDataBox mdat = new MediaDataBox("mdat");
 				mdat.size = size;
-				fis.skip(size-8);
-				if (size == 1) {
-					byte[] largesize = new byte[8];
-					fis.read(largesize);
-					mdat.largesize = Util.ByteArrayToLong(largesize);
-				}
+				fis.getChannel().position(start + size);
 				System.out.println(mdat);
 				
 				SampletoChunkBox stsc = null;
@@ -725,26 +740,26 @@ public class Main {
 								sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
 								stsc_index++;
 							}
-							InputStream sample_stream = new FileInputStream(source);
-							sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
-							sample_offset = stco.chunk_offset_table.get(chunk_index);
+							try (InputStream sample_stream = new FileInputStream(source)) {
+								sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
+								sample_offset = stco.chunk_offset_table.get(chunk_index);
 
-							for (int k = 0; k < sample_count; k++) {
-								if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
-									sample_duration = (int) stts.time_to_sample_table
-											.get(stts_index + 1).sample_duration;
-									stts_index++;
+								for (int k = 0; k < sample_count; k++) {
+									if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
+										sample_duration = (int) stts.time_to_sample_table
+												.get(stts_index + 1).sample_duration;
+										stts_index++;
+									}
+									MediaData sample = new MediaData();
+									sample.SetVideoVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, video_sample_count, keyframe_index, stss, stss_index, sample_stream);
+
+									mdat.datas.add(sample);
+
+									video_sample_count++;
+									sample_index++;
+									stts_count++;
 								}
-								MediaData sample = new MediaData();
-								sample.SetVideoVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, video_sample_count, keyframe_index, stss, stss_index, sample_stream);
-
-								mdat.datas.add(sample);
-
-								video_sample_count++;
-								sample_index++;
-								stts_count++;
 							}
-							sample_stream.close();
 						}
 						mdat.SetBoxesNull(stsc, stsz, stco, stts, stss);
 //						for(int k=0;k<sample_index;k++) {
@@ -773,25 +788,25 @@ public class Main {
 								sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
 								stsc_index++;
 							}
-							InputStream sample_stream = new FileInputStream(source);
-							sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
-							sample_offset = stco.chunk_offset_table.get(chunk_index);
+							try (InputStream sample_stream = new FileInputStream(source)) {
+								sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
+								sample_offset = stco.chunk_offset_table.get(chunk_index);
 
-							for (int k = 0; k < sample_count; k++) {
-								if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
-									sample_duration = (int) stts.time_to_sample_table.get(stts_index + 1).sample_duration;
-									stts_index++;
+								for (int k = 0; k < sample_count; k++) {
+									if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
+										sample_duration = (int) stts.time_to_sample_table.get(stts_index + 1).sample_duration;
+										stts_index++;
+									}
+									audio_sample_count++;
+									MediaData sample = new MediaData();
+									sample.SetAudioVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, audio_sample_count, keyframe_index, stss, stss_index, sample_stream);
+
+									mdat.datas.add(sample);
+									sample_index++;
+									stts_count++;
 								}
-								audio_sample_count++;
-								MediaData sample = new MediaData();
-								sample.SetAudioVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, audio_sample_count, keyframe_index, stss, stss_index, sample_stream);
 
-								mdat.datas.add(sample);
-								sample_index++;
-								stts_count++;
 							}
-
-							sample_stream.close();
 						}
 						mdat.SetBoxesNull(stsc, stsz, stco, stts, stss);
 //						for(int k=0;k<sample_index;k++) {
@@ -807,12 +822,7 @@ public class Main {
 			}else if (type.equals("mdat")&&(fragment_flag==1)&&(mdat_position_flag==1)) { //fmp4 이며 mdat이 제일 뒤에 오는 경우
 				MediaDataBox mdat = new MediaDataBox("mdat");
 				mdat.size =size;
-				fis.skip(size-8);
-				if (size == 1) {
-					byte[] largesize = new byte[8];
-					fis.read(largesize);
-					mdat.largesize = Util.ByteArrayToLong(largesize);
-				}
+				fis.getChannel().position(start + size);
 
 				System.out.println(mdat);
 				
@@ -836,12 +846,7 @@ public class Main {
 			} else if(type.equals("mdat")&&(mdat_position_flag)==0) {
 				ismdatafter=1;
 				mdat_size=size;
-				if (mdat_size == 1) {
-					byte[] largesize = new byte[8];
-					fis.read(largesize);
-					mdat_largesize = Util.ByteArrayToLong(largesize);
-				}
-				fis.skip(size-8);
+				fis.getChannel().position(start + size);
 			}else {
 				System.out.println(size);
 				System.out.println(type);
@@ -853,9 +858,6 @@ public class Main {
 		if((ismdatafter==1)&&(fragment_flag==0)) {//mdat 나중에 까기
 			MediaDataBox mdat = new MediaDataBox("mdat");
 			mdat.size = mdat_size;
-			if (mdat_size == 1) {
-				mdat.largesize = mdat_largesize;
-			}
 
 			System.out.println(mdat);
 			SampletoChunkBox stsc = null;
@@ -889,25 +891,25 @@ public class Main {
 							sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
 							stsc_index++;
 						}
-						InputStream sample_stream = new FileInputStream(source);
-						sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
-						sample_offset = stco.chunk_offset_table.get(chunk_index);
+						try (InputStream sample_stream = new FileInputStream(source)) {
+							sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
+							sample_offset = stco.chunk_offset_table.get(chunk_index);
 
-						for (int k = 0; k < sample_count; k++) {
-							if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
-								sample_duration = (int) stts.time_to_sample_table.get(stts_index + 1).sample_duration;
-								stts_index++;
+							for (int k = 0; k < sample_count; k++) {
+								if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
+									sample_duration = (int) stts.time_to_sample_table.get(stts_index + 1).sample_duration;
+									stts_index++;
+								}
+								MediaData sample = new MediaData();
+								sample.SetVideoVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, video_sample_count, keyframe_index, stss, stss_index, sample_stream);
+
+								mdat.datas.add(sample);
+
+								video_sample_count++;
+								sample_index++;
+								stts_count++;
 							}
-							MediaData sample = new MediaData();
-							sample.SetVideoVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, video_sample_count, keyframe_index, stss, stss_index, sample_stream);
-
-							mdat.datas.add(sample);
-
-							video_sample_count++;
-							sample_index++;
-							stts_count++;
 						}
-						sample_stream.close();
 					}
 					mdat.SetBoxesNull(stsc, stsz, stco, stts, stss);
 //					for(int k=0;k<sample_index;k++) {
@@ -936,28 +938,28 @@ public class Main {
 							sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
 							stsc_index++;
 						}
-						InputStream sample_stream = new FileInputStream(source);
-						sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
-						sample_offset = stco.chunk_offset_table.get(chunk_index);
-						for (int k = 0; k < sample_count; k++) {
-							if(mdat.datas.size()>=video_sample_count+stsz.entry_count) {
+						try (InputStream sample_stream = new FileInputStream(source)) {
+							sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
+							sample_offset = stco.chunk_offset_table.get(chunk_index);
+							for (int k = 0; k < sample_count; k++) {
+								if(mdat.datas.size()>=video_sample_count+stsz.entry_count) {
 //								mdat.MDATBox_Datas_Print(mdat.datas.size()-1);
-								break;
-							}
-							if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
-								sample_duration = (int) stts.time_to_sample_table.get(stts_index + 1).sample_duration;
-								stts_index++;
-							}
-							MediaData sample = new MediaData();
-							audio_sample_count++;
-							sample.SetAudioVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, audio_sample_count, keyframe_index, stss, stss_index, sample_stream);
+									break;
+								}
+								if ((stts.time_to_sample_table.get(stts_index).sample_count == stts_count)&&(stts.entry_count!=stts_index+1)) {
+									sample_duration = (int) stts.time_to_sample_table.get(stts_index + 1).sample_duration;
+									stts_index++;
+								}
+								MediaData sample = new MediaData();
+								audio_sample_count++;
+								sample.SetAudioVariables(k, chunk_index, sample_duration, mdat, sample_index, sample_offset, stsz, audio_sample_count, keyframe_index, stss, stss_index, sample_stream);
 
-							mdat.datas.add(sample);
-							sample_index++;
-							stts_count++;
+								mdat.datas.add(sample);
+								sample_index++;
+								stts_count++;
+							}
+
 						}
-
-						sample_stream.close();
 					}
 					mdat.SetBoxesNull(stsc, stsz, stco, stts, stss);
 //					for(int k=0;k<sample_index;k++) {

@@ -15,7 +15,7 @@ EXPECTED = {
 }
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--paths", action="store_true", help="pass non-default samples by path")
+parser.add_argument("--paths", action="store_true", help="pass all samples by path")
 args = parser.parse_args()
 
 with tempfile.TemporaryDirectory() as directory:
@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as directory:
     for name, expected in EXPECTED.items():
         command = ["java", "-Duser.timezone=UTC", "-Duser.language=en",
                    "-Dfile.encoding=UTF-8", "-cp", work, "main.Main"]
-        if args.paths and name != DEFAULT:
+        if args.paths:
             command.append(ROOT / name)
         else:
             # The original main always reads this name from the working directory.
