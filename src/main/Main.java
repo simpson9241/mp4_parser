@@ -10,7 +10,18 @@ import boxes.*;
 public class Main {
 	public static void main(String[] args) throws Exception {
 		//mdat 깔때 아스키 코드도 같이 까게 만들어놓기
-		String source="video_960_30.mp4";
+		String source = args.length == 0 ? "video_960_30.mp4" : args[0];
+		try (FileInputStream fis = new FileInputStream(source)) {
+			parse(source, fis);
+		}
+	}
+
+	private static boolean startsNextChunkRun(SampletoChunkBox stsc, int stsc_index, int chunk_index) {
+		return stsc_index + 1 < stsc.entry_count
+				&& stsc.table.get(stsc_index + 1).first_chunk == chunk_index + 1;
+	}
+
+	private static void parse(String source, FileInputStream fis) throws Exception {
 		long stream_position=0;
 		int mdat_position_flag=0;//먼저오면 0 나중에 오면 1
 		int ismdatafter=0;
@@ -19,7 +30,6 @@ public class Main {
 		ArrayList<FullBox> full_boxes = new ArrayList<>();
 		int box_count = 0;
 		int full_box_count = 0;
-		FileInputStream fis = new FileInputStream(source);
 		byte[] size_byte = new byte[4];
 		byte[] type_byte = new byte[4];
 		long size;
@@ -711,11 +721,9 @@ public class Main {
 						sample_count = (int) stsc.table.get(0).samples_per_chunk;
 						sample_duration = (int) stts.time_to_sample_table.get(0).sample_duration;
 						for (chunk_index = 0; chunk_index < stco.entry_count; chunk_index++) {
-							if ((stsc_index + 1) < stsc.entry_count) {
-								if (stsc.table.get(stsc_index + 1).first_chunk == (chunk_index + 1)) {
-									sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
-									stsc_index++;
-								}
+							if (startsNextChunkRun(stsc, stsc_index, chunk_index)) {
+								sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
+								stsc_index++;
 							}
 							InputStream sample_stream = new FileInputStream(source);
 							sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
@@ -761,11 +769,9 @@ public class Main {
 						sample_count = (int) stsc.table.get(0).samples_per_chunk;
 						sample_duration = (int) stts.time_to_sample_table.get(0).sample_duration;
 						for (chunk_index = 0; chunk_index < stco.entry_count; chunk_index++) {
-							if ((stsc_index + 1) < stsc.entry_count) {
-								if (stsc.table.get(stsc_index + 1).first_chunk == (chunk_index + 1)) {
-									sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
-									stsc_index++;
-								}
+							if (startsNextChunkRun(stsc, stsc_index, chunk_index)) {
+								sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
+								stsc_index++;
 							}
 							InputStream sample_stream = new FileInputStream(source);
 							sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
@@ -808,11 +814,7 @@ public class Main {
 					mdat.largesize = Util.ByteArrayToLong(largesize);
 				}
 
-				if (size == 1) {
-					System.out.println("mdat\n" + "Size: " + mdat.largesize + "\n" + "Type: MediaDataBox\n");
-				} else {
-					System.out.println("mdat\n" + "Size: " + mdat.size + "\n" + "Type: MediaDataBox\n");
-				}
+				System.out.println(mdat);
 				
 				TrackFragmentRunBox trun=null;
 				for(int i=full_box_count-1;i>=0;i--) {
@@ -855,11 +857,7 @@ public class Main {
 				mdat.largesize = mdat_largesize;
 			}
 
-			if (mdat_size == 1) {
-				System.out.println("mdat\n" + "Size: " + mdat.largesize + "\n" + "Type: MediaDataBox\n");
-			} else {
-				System.out.println("mdat\n" + "Size: " + mdat.size + "\n" + "Type: MediaDataBox\n");
-			}
+			System.out.println(mdat);
 			SampletoChunkBox stsc = null;
 			SampleSizeBox stsz = null;
 			ChunkOffsetBox stco = null;
@@ -887,11 +885,9 @@ public class Main {
 					sample_count = (int) stsc.table.get(0).samples_per_chunk;
 					sample_duration = (int) stts.time_to_sample_table.get(0).sample_duration;
 					for (chunk_index = 0; chunk_index < stco.entry_count; chunk_index++) {
-						if ((stsc_index + 1) < stsc.entry_count) {
-							if (stsc.table.get(stsc_index + 1).first_chunk == (chunk_index + 1)) {
-								sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
-								stsc_index++;
-							}
+						if (startsNextChunkRun(stsc, stsc_index, chunk_index)) {
+							sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
+							stsc_index++;
 						}
 						InputStream sample_stream = new FileInputStream(source);
 						sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
@@ -936,11 +932,9 @@ public class Main {
 					sample_count = (int) stsc.table.get(0).samples_per_chunk;
 					sample_duration = (int) stts.time_to_sample_table.get(0).sample_duration;
 					for (chunk_index = 0; chunk_index < stco.entry_count; chunk_index++) {
-						if ((stsc_index + 1) < stsc.entry_count) {
-							if (stsc.table.get(stsc_index + 1).first_chunk == (chunk_index + 1)) {
-								sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
-								stsc_index++;
-							}
+						if (startsNextChunkRun(stsc, stsc_index, chunk_index)) {
+							sample_count = (int) stsc.table.get(stsc_index + 1).samples_per_chunk;
+							stsc_index++;
 						}
 						InputStream sample_stream = new FileInputStream(source);
 						sample_stream.skip(stco.chunk_offset_table.get(chunk_index));
