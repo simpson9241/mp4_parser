@@ -33,6 +33,108 @@ class Inspector(unittest.TestCase):
             path.write_bytes(data)
             return cli(path, status=status)
 
+
+    def test_external(self):
+        data = bytearray(Path("fixtures/classic.mp4").read_bytes())
+        for pos in (32, 148, 284, 369, 397, 405, 421, *range(1334, 1354, 4)):
+            data[pos:pos+4] = words(struct.unpack_from(">I", data, pos)[0] + 6)
+        data[429:433] = words(0) + b"v.mp4\0"
+        for offset in (1540, 0xffffffff):
+            data[765:769] = words(offset)
+            result = self.synthetic(data)
+            self.assertIn("location=v.mp4", result)
+            self.assertIn("preview skipped: external", result)
+            self.assertNotIn("sample=1 offset=1540", result)
+            self.assertIn("sample=1 offset=1527", result)
+
+    def test_late_reference(self):
+        data = Path("fixtures/classic.mp4").read_bytes()
+        table = data[433:775]
+        for entry in (box(b"urn ", words(0) + b"name\0file.mp4\0"), box(b"abcd")):
+            references = box(b"dinf", box(b"dref", words(0, 1) + entry))
+            result = self.synthetic(box(b"minf", table + references))
+            self.assertIn("preview skipped", result)
+            self.assertNotIn("sample=1 offset=", result)
+
+    def test_tfra(self):
+        self.assertIn("rows=0/796/1/1/1", cli("fixtures/fragmented.mp4"))
+        row = words(5, 7) + bytes.fromhex("0102 010203 81020304")
+        result = self.synthetic(box(b"tfra", words(0, 1, 0x1b, 1) + row))
+        self.assertIn("rows=5/7/258/66051/2164392708", result)
+
+    def test_sidx(self):
+        result = self.synthetic(box(b"sidx", words(0, 5, 1000, 0, 0, 2,
+                                                   105212, 6708334, 0x80000000,
+                                                   0x80000001, 2, 0xb0000004)))
+        self.assertIn("reference_type=0 referenced_size=105212 duration=6708334 "
+                      "starts_with_SAP=1 SAP_type=0 SAP_delta_time=0", result)
+        self.assertIn("reference_type=1 referenced_size=1 duration=2 "
+                      "starts_with_SAP=1 SAP_type=3 SAP_delta_time=4", result)
+
+    def test_audio_v2(self):
+        data = bytearray(64)
+        struct.pack_into(">H", data, 8, 2)
+        struct.pack_into(">H", data, 16, 3)
+        struct.pack_into(">IIdI", data, 24, 65536, 72, 48000.0, 6)
+        self.assertIn("channels=6 rate=48000", self.synthetic(box(b"mp4a", data)))
+        self.synthetic(box(b"mp4a", data[:-1]), status=1)
+
+    def test_unsigned(self):
+        result = self.synthetic(box(b"tfdt", words(1 << 24, 0x80000000, 0))
+                                + box(b"elst", words(1 << 24, 1) + b"\xff"*16 + words(65536)))
+        self.assertIn("decodeTime=9223372036854775808", result)
+        self.assertIn("rows=18446744073709551615/-1/1.0", result)
+
+    def test_urn(self):
+        for length in (128, 200):
+            data = words(0) + b"A"*length + b"\0file.mp4\0"
+            self.assertIn("name=" + "A"*128 + " location=file.mp4", self.synthetic(box(b"urn ", data)))
+
+    def test_invalid_sync(self):
+        for pair in [(0, 3), (1, 1), (3, 2), (1, 5)]:
+            data = bytearray(Path("fixtures/classic.mp4").read_bytes())
+            data[671:679] = words(*pair)
+            self.synthetic(data, status=1)
+
+    def test_uuid(self):
+        for header in (words(8) + b"uuid", struct.pack(">I4sQ", 1, b"uuid", 16)):
+            self.synthetic(header, status=1)
+        self.synthetic(box(b"uuid", bytes(15)), status=1)
+        self.synthetic(box(b"uuid", bytes(16)) + struct.pack(">I4sQ", 1, b"uuid", 32) + bytes(16))
+
+    def test_sparse_co64(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wide.mp4"
+            offset = (1 << 32) + 16
+            with path.open("wb") as f:
+                if os.name == "nt":
+                    import ctypes
+                    import msvcrt
+                    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                    handle = ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno()))
+                    # FSCTL_SET_SPARSE must succeed before seeking across the hole.
+                    if not kernel.DeviceIoControl(handle, 0x900c4, None, 0, None, 0,
+                                                  ctypes.byref(ctypes.c_ulong()), None):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                f.write(struct.pack(">I4sQ", 1, b"mdat", offset + 2))
+                f.seek(offset)
+                f.write(b"ab")
+                table = (box(b"co64", words(0, 1, 1, 16)) + box(b"stsc", words(0, 1, 1, 1, 1))
+                         + box(b"stsz", words(0, 2, 1)) + box(b"stts", words(0, 1, 1, 9)))
+                f.write(box(b"stbl", table))
+            stat = path.stat()
+            self.assertGreater(stat.st_size, 1 << 32)
+            if os.name == "nt":
+                high = ctypes.c_ulong()
+                kernel.GetCompressedFileSizeW.restype = ctypes.c_ulong
+                low = kernel.GetCompressedFileSizeW(str(path), ctypes.byref(high))
+                allocated = (high.value << 32) + low
+            else:
+                allocated = stat.st_blocks * 512
+            print(f"Sparse fixture: {stat.st_size} logical bytes, {allocated} allocated")
+            self.assertLess(allocated, 1024 * 1024)
+            self.assertIn(f"offset={offset} size=2 duration=9 sync=true data=6162", cli(path))
+
     def test_cli(self):
         self.assertIn("Usage", cli("--help"))
         cli(status=2)

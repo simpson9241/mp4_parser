@@ -17,7 +17,15 @@ final class Fields {
     static long uint(ByteBuffer b) { return Integer.toUnsignedLong(b.getInt()); }
     static int ushort(ByteBuffer b) { return Short.toUnsignedInt(b.getShort()); }
     static int octet(ByteBuffer b) { return Byte.toUnsignedInt(b.get()); }
-    static long time(ByteBuffer b, int version) { return version == 1 ? b.getLong() : uint(b); }
+    static String time(ByteBuffer b, int version) {
+        return Long.toUnsignedString(version == 1 ? b.getLong() : uint(b));
+    }
+
+    private static long number(ByteBuffer b, int width) {
+        long value = 0;
+        for (int i = 0; i < width; i++) value = (value << 8) | octet(b);
+        return value;
+    }
 
     static String code(ByteBuffer b) {
         StringBuilder s = new StringBuilder();
@@ -30,10 +38,10 @@ final class Fields {
 
     private static String text(ByteBuffer b) {
         StringBuilder value = new StringBuilder();
-        while (b.hasRemaining() && value.length() < 128) {
+        while (b.hasRemaining()) {
             int c = octet(b);
             if (c == 0) break;
-            value.append(c >= 32 && c <= 126 ? (char) c : '?');
+            if (value.length() < 128) value.append(c >= 32 && c <= 126 ? (char) c : '?');
         }
         return value.toString();
     }
@@ -108,7 +116,7 @@ final class Fields {
                     + " duration=" + uint(b) + " sampleSize=" + uint(b) + " sampleFlags=" + uint(b));
             case "tfhd" -> {
                 out.print(" track=" + uint(b));
-                if ((flags & 1) != 0) out.print(" baseOffset=" + b.getLong());
+                if ((flags & 1) != 0) out.print(" baseOffset=" + Long.toUnsignedString(b.getLong()));
                 if ((flags & 2) != 0) out.print(" description=" + uint(b));
                 if ((flags & 8) != 0) out.print(" duration=" + uint(b));
                 if ((flags & 16) != 0) out.print(" sampleSize=" + uint(b));
@@ -149,6 +157,7 @@ final class Fields {
     }
 
     private static void table(String type, ByteBuffer b, int version, PrintStream out, int limit) throws IOException {
+        int sizes = 0;
         int width = switch (type) {
             case "stsz" -> {
                 long fixed = uint(b);
@@ -165,7 +174,7 @@ final class Fields {
             }
             case "tfra" -> {
                 out.print(" track=" + uint(b));
-                int sizes = b.getInt();
+                sizes = b.getInt();
                 yield (version == 1 ? 16 : 8) + 3 + ((sizes >> 4) & 3) + ((sizes >> 2) & 3) + (sizes & 3);
             }
             case "sidx" -> {
@@ -184,9 +193,19 @@ final class Fields {
             switch (type) {
                 case "co64" -> out.print(Long.toUnsignedString(b.getLong()));
                 case "tfra" -> {
-                    ByteBuffer row = b.slice(b.position(), width);
-                    out.print(time(row, version) + "/" + time(row, version));
-                    b.position(b.position() + width);
+                    out.print(time(b, version) + "/" + time(b, version));
+                    for (int shift = 4; shift >= 0; shift -= 2) {
+                        out.print("/" + number(b, 1 + ((sizes >> shift) & 3)));
+                    }
+                }
+                case "sidx" -> {
+                    int reference = b.getInt();
+                    long duration = uint(b);
+                    int sap = b.getInt();
+                    out.print("reference_type=" + (reference >>> 31)
+                            + " referenced_size=" + (reference & 0x7fffffff)
+                            + " duration=" + duration + " starts_with_SAP=" + (sap >>> 31)
+                            + " SAP_type=" + ((sap >>> 28) & 7) + " SAP_delta_time=" + (sap & 0xfffffff));
                 }
                 case "elst" -> out.print(time(b, version) + "/" + (version == 1 ? b.getLong() : b.getInt())
                         + "/" + b.getInt() / 65536.0);

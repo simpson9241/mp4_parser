@@ -55,6 +55,7 @@ final class Parser {
             } else if (size == 0) {
                 size = file.size() - pos;
             }
+            if (type.equals("uuid")) width += 16;
             if (size < width || size > end - pos) throw new IOException("invalid " + type + " size at " + pos);
             String indent = "  ".repeat(depth);
             out.print(indent + type + " @" + pos + " size=" + size);
@@ -90,21 +91,30 @@ final class Parser {
             } else if (prefix == 78) {
                 out.print(" width=" + ushort(data.position(24)) + " height=" + ushort(data));
             } else if (prefix == 28) {
-                out.print(" channels=" + ushort(data.position(16)) + " rate=" + ushort(data.position(24)));
-                prefix += switch (data.getShort(8)) {
+                int version = data.getShort(8);
+                prefix += switch (version) {
                     case 0 -> 0;
                     case 1 -> 16;
                     case 2 -> 36;
                     default -> throw new IOException("unsupported audio version");
                 };
                 if (prefix > length) throw new IOException("short audio extension");
+                if (version == 2) {
+                    ByteBuffer extension = read(start + 32, 12);
+                    double rate = extension.getDouble();
+                    out.print(" channels=" + uint(extension) + " rate=" + rate);
+                } else {
+                    out.print(" channels=" + ushort(data.position(16)) + " rate=" + ushort(data.position(24)));
+                }
             }
             out.println();
-            boolean table = type.equals("stbl");
-            Samples local = table ? new Samples() : null;
+            // dref can follow stbl. Defer previews until all siblings in minf have been read.
+            boolean owner = type.equals("minf") || (type.equals("stbl") && samples == null);
+            Samples local = owner ? new Samples() : samples;
+            if (type.equals("dref") && local != null) local.references(entries);
             int actual = walk(start + prefix, end, depth + 1, local);
             if (entries >= 0 && actual != entries) throw new IOException(type + " entry count mismatch");
-            if (table) local.preview(this, out, indent + "  ", limit);
+            if (owner) local.preview(this, out, indent + "  ", limit);
         } else if (Fields.supported(type)) {
             ByteBuffer data = read(start, length);
             Fields.describe(type, data, out, indent, limit);

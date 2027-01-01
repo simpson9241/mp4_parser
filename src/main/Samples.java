@@ -10,7 +10,19 @@ import static main.Fields.uint;
 final class Samples {
     private final Map<String, ByteBuffer> tables = new HashMap<>();
 
+    private long unresolved;
+    private boolean external;
+
+    void references(long entries) {
+        unresolved += entries;
+    }
+
     void add(String type, ByteBuffer data) throws IOException {
+        if (type.equals("url ") || type.equals("urn ")) {
+            unresolved--;
+            external |= (data.getInt(0) & 1) == 0;
+            return;
+        }
         if (!Set.of("stsc", "stsz", "stts", "stss", "stco", "co64").contains(type)) return;
         if ((type.equals("stco") && tables.containsKey("co64")) ||
                 (type.equals("co64") && tables.containsKey("stco"))) {
@@ -26,10 +38,23 @@ final class Samples {
         ByteBuffer sync = tables.get("stss");
         boolean wide = tables.containsKey("co64");
         ByteBuffer offsets = tables.get(wide ? "co64" : "stco");
+        if (sync != null) {
+            long last = 0;
+            long maximum = sizes == null ? 0xffffffffL : Integer.toUnsignedLong(sizes.getInt(8));
+            for (ByteBuffer rows = sync.duplicate(); rows.hasRemaining();) {
+                long entry = uint(rows);
+                if (entry <= last || entry > maximum) throw new IOException("invalid stss sample " + entry);
+                last = entry;
+            }
+        }
         if (sizes == null || chunks == null || times == null || offsets == null) return;
         long fixed = Integer.toUnsignedLong(sizes.getInt(4));
         long count = uint(sizes);
         long chunkCount = offsets.remaining() / (wide ? 8 : 4);
+        if (external || unresolved != 0) {
+            out.println(indent + "preview skipped: external or unknown data reference");
+            return;
+        }
         long mapped = 0;
         long first = 1;
         for (ByteBuffer rows = chunks.duplicate(); rows.hasRemaining();) {
